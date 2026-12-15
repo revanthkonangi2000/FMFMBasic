@@ -1,0 +1,14 @@
+command: ["streamlit", "run", "app.py"]
+env:
+  - name: NIFTY_STORE
+    value: "sql"
+  - name: NIFTY_CATALOG
+    value: "workspace"
+  - name: NIFTY_SCHEMA
+    value: "nifty150"
+  - name: NIFTY_VOLUME
+    value: "raw"
+  - name: DATABRICKS_WAREHOUSE_ID
+    value: "210daf122c275acd"
+  - name: STREAMLIT_BROWSER_GATHER_USAGE_STATS
+    value: "false"

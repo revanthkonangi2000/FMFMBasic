@@ -1,0 +1,90 @@
+# Databricks Asset Bundle: NIFTY 150 universe portfolio research app (PRD v1.3)
+#   databricks bundle validate -t dev --var="warehouse_id=<id>"
+#   databricks bundle deploy   -t dev --var="warehouse_id=<id>"
+#   databricks bundle run nifty150_pipeline -t dev
+#   databricks bundle run nifty150_app -t dev
+bundle:
+  name: nifty150-portfolio
+
+variables:
+  catalog:
+    description: Unity Catalog catalog (blank = the workspace default catalog)
+    default: ""
+  schema:
+    description: Schema holding all bronze / silver / gold tables
+    default: nifty150
+  volume:
+    description: UC volume for the raw CSV and companion files
+    default: raw
+  warehouse_id:
+    description: SQL warehouse the app uses to read and write tables
+  alignment_policy:
+    description: strict (PRD default - blocks the raw wide CSV) or research_override (explicit opt-in)
+    default: strict
+
+resources:
+  jobs:
+    nifty150_pipeline:
+      name: nifty150-pipeline-${bundle.target}
+      description: Raw import & audit -> alignment gate -> time-series lab -> CAPM/FF -> max-Sharpe portfolio -> walk-forward backtest
+      max_concurrent_runs: 1
+      parameters:
+        - {name: catalog, default: "${var.catalog}"}
+        - {name: schema, default: "${var.schema}"}
+        - {name: volume, default: "${var.volume}"}
+        - {name: raw_csv_name, default: "Nifty50-50-50_Past5years - Sheet2.csv"}
+        - {name: alignment_policy, default: "${var.alignment_policy}"}
+        - {name: observed_end, default: "2026-12-02"}
+        - {name: investment_amount_inr, default: "1000000"}
+        - {name: factor_mkt_definition, default: "unknown"}
+        - {name: config_overrides_json, default: "{}"}
+        - {name: mlflow_experiment, default: "/Shared/nifty150_portfolio"}
+      # Serverless compute (no cluster spec). For classic compute add a job_cluster on DBR 15.4 LTS+.
+      tasks:
+        - task_key: ingest_audit
+          notebook_task:
+            notebook_path: ./notebooks/01_ingest_audit.py
+        - task_key: analysis_enabled
+          depends_on: [{task_key: ingest_audit}]
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.ingest_audit.values.analysis_enabled}}"
+            right: "true"
+        - task_key: timeseries_lab
+          depends_on: [{task_key: analysis_enabled, outcome: "true"}]
+          notebook_task:
+            notebook_path: ./notebooks/02_timeseries_lab.py
+        - task_key: capm_factors
+          depends_on: [{task_key: timeseries_lab}]
+          notebook_task:
+            notebook_path: ./notebooks/03_capm_factors.py
+        - task_key: optimise
+          depends_on: [{task_key: capm_factors}]
+          notebook_task:
+            notebook_path: ./notebooks/04_optimise.py
+        - task_key: backtest
+          depends_on: [{task_key: timeseries_lab}]
+          notebook_task:
+            notebook_path: ./notebooks/05_backtest.py
+
+  apps:
+    nifty150_app:
+      name: nifty150-portfolio-${bundle.target}
+      description: NIFTY 150 universe - data audit, correlation-aware single max-Sharpe portfolio, INR allocation, backtest
+      source_code_path: ./app
+      resources:
+        - name: sql-warehouse
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+        - name: pipeline-job
+          job:
+            id: ${resources.jobs.nifty150_pipeline.id}
+            permission: CAN_MANAGE_RUN
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
